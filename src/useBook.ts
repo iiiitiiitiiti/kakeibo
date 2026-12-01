@@ -75,6 +75,8 @@ export interface NewEntry {
   memo: string;
   /** どの財布で払ったか。書かなければ、足すときは共通の財布、直すときは今のまま */
   pay?: Pay;
+  /** 自分の財布で払った人。書かなければ、足すときは記録する本人 */
+  paidBy?: string;
 }
 
 /** 2人で共有する家計簿を購読し、書き込み操作を返す。month は「今月」画面で見ている月 */
@@ -209,7 +211,7 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
             memo: e.memo,
             addedBy: me,
             createdAt: serverTimestamp(),
-            ...(e.pay && e.pay !== "shared" ? { paidBy: me, settled: e.pay === "settled" } : {}),
+            ...(e.pay && e.pay !== "shared" ? { paidBy: e.paidBy ?? me, settled: e.pay === "settled" } : {}),
           }),
         );
         return ref.id;

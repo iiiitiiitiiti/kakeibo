@@ -37,6 +37,16 @@ export type Pay = "shared" | "unsettled" | "settled";
 export const payOf = (e: Pick<Entry, "settled">): Pay =>
   e.settled === undefined ? "shared" : e.settled ? "settled" : "unsettled";
 
+/** 記録に出てくる人の名前（自分が先頭）。立て替えた人を選ぶ候補にする */
+export function peopleOf(entries: readonly Entry[], me: string): string[] {
+  const names = new Set<string>([me]);
+  for (const e of entries) {
+    if (e.addedBy) names.add(e.addedBy);
+    if (e.settled !== undefined && e.paidBy) names.add(e.paidBy);
+  }
+  return [...names];
+}
+
 export interface PersonUnsettled {
   /** 払った人の呼び名（決めていなければ空） */
   name: string;
@@ -104,6 +114,9 @@ export function mergeCategories(stored: readonly Category[]): Category[] {
   }
   return all.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, "ja"));
 }
+
+/** 記録画面で最初から選んでおくカテゴリ。隠してあるときは未選択のまま */
+export const FIRST_CATEGORY_ID = "food";
 
 /** 記録の categoryId から表示するカテゴリを引く。見つからなければ「その他」 */
 export function categoryOf(id: string, cats: readonly Category[]): Category {

@@ -44,6 +44,8 @@ import {
   shortYen,
   sum,
   totalsByCategory,
+  FIRST_CATEGORY_ID,
+  peopleOf,
   unsettledByPerson,
   yen,
   type CalcKey,
@@ -403,6 +405,10 @@ function BookScreen({
   const book = useBook(bookKey, month, me, onWriteError);
   const { categories } = book;
   const visible = useMemo(() => categories.filter((c) => !c.hidden), [categories]);
+  const people = useMemo(
+    () => peopleOf([...book.recent, ...book.monthEntries, ...book.unsettled], me),
+    [book.recent, book.monthEntries, book.unsettled, me],
+  );
   const colorOf = useCallback((id: string) => colorClass(categoryOf(id, categories).id), [categories]);
   const arrivals = useArrivals(book.recent, book.synced);
   const isFresh = (id: string) => id === flashId || arrivals.has(id);
@@ -480,6 +486,8 @@ function BookScreen({
           today={today}
           startDate={startDate}
           enter={enter}
+          me={me}
+          people={people}
           colorOf={colorOf}
           isFresh={isFresh}
           onAdd={(e) => {
@@ -550,9 +558,10 @@ function BookScreen({
             entry={dialog.entry}
             categories={categories}
             me={me}
+            people={people}
             onClose={() => closeDialog()}
             onSave={(e) => {
-              book.update(dialog.entry.id, e, payerOf(dialog.entry));
+              book.update(dialog.entry.id, e, e.paidBy ?? payerOf(dialog.entry));
               closeDialog();
               showToast("直しました");
             }}
@@ -668,6 +677,8 @@ function RecordTab({
   today,
   startDate,
   enter,
+  me,
+  people,
   colorOf,
   isFresh,
   onAdd,
@@ -682,6 +693,9 @@ function RecordTab({
   today: string;
   /** カレンダーで選んでから開いたときの日付。無ければ今日で始める */
   startDate: string | null;
+  me: string;
+  /** 立て替えた人の候補（自分が先頭） */
+  people: string[];
   enter: string;
   colorOf: (id: string) => string;
   isFresh: (id: string) => boolean;
@@ -690,6 +704,7 @@ function RecordTab({
   onEditCategories: () => void;
 }) {
   const [expr, setExpr] = useState("");
+  // 自分で選んだカテゴリ。選んでいなければ食費にしておく
   const [catId, setCatId] = useState<string | null>(null);
   // 自分で選んだ日付だけ持つ。選んでいなければ今日（日をまたいでも付いていく）。
   // 選んだ日付はその日のうちだけ有効にする。開いたまま何日もたってから、前に選んだ日付で記録してしまわないように
@@ -703,13 +718,17 @@ function RecordTab({
     setPicked(v === today ? null : { date: v, on: today });
   };
   const [memo, setMemo] = useState("");
-  // 共通の財布でなく自分の財布で払った（あとで返してもらう）記録にするか
-  const [personal, setPersonal] = useState(false);
+  // 共通の財布でなく誰かの財布で払った（あとで返す）記録にするときの、払った人。共通の財布なら null。
+  // 立て替えていない方が代わりに記録できるよう、相手も選べる
+  const [pickedPayer, setPayer] = useState<string | null>(null);
+  // 選んだ人が候補から消えたら共通の財布に戻す（見えている選択と違う人で記録しないように）
+  const payer = pickedPayer !== null && people.includes(pickedPayer) ? pickedPayer : null;
   const value = evaluate(expr);
   const amount = value ?? 0;
   const amountOk = amount >= 1 && amount <= AMOUNT_MAX;
-  // 選んでいたカテゴリが隠されたら選び直してもらう
-  const chosen = catId && categories.some((c) => c.id === catId) ? catId : null;
+  // 選んでいたカテゴリが隠されたら最初の選択に戻す
+  const pickedCat = catId ?? FIRST_CATEGORY_ID;
+  const chosen = categories.some((c) => c.id === pickedCat) ? pickedCat : null;
   const ready = amountOk && chosen !== null;
 
   const suggestions = useMemo(
@@ -745,13 +764,13 @@ function RecordTab({
       categoryId: chosen,
       date,
       memo: cleanText(memo, MEMO_MAX),
-      ...(personal ? { pay: "unsettled" as const } : {}),
+      ...(payer !== null ? { pay: "unsettled" as const, paidBy: payer } : {}),
     });
     // 日付は戻さない（過去の日の分を続けて記録するため）
     setExpr("");
     setCatId(null);
     setMemo("");
-    setPersonal(false);
+    setPayer(null);
   };
 
   const submitLabel =
@@ -843,14 +862,23 @@ function RecordTab({
             ))}
           </datalist>
         </label>
-          <button
-            type="button"
-            className={personal ? "pay-toggle on" : "pay-toggle"}
-            aria-pressed={personal}
-            onClick={() => setPersonal((v) => !v)}
-          >
-            自分で払った
-          </button>
+          <label className={payer !== null ? "pay-select on" : "pay-select"}>
+            <span className="sr-only">払った財布</span>
+            <select
+              value={payer === null ? PAY_SHARED : PAY_PERSON + payer}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPayer(v === PAY_SHARED ? null : v.slice(PAY_PERSON.length));
+              }}
+            >
+              <option value={PAY_SHARED}>共通の財布</option>
+              {people.map((p) => (
+                <option key={p} value={PAY_PERSON + p}>
+                  {payerLabel(p, me)}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <div className="keypad" role="group" aria-label="電卓">
@@ -931,7 +959,8 @@ function EntryRow({
             {entry.pending && <span className="pending">送信待ち</span>}
           </span>
           <span className="entry-sub">
-            {[showDate ? dateLabel(entry.date) : "", entry.memo, entry.addedBy].filter(Boolean).join("・")}
+            {/* 自分の財布で払った分は払った人の名前を出す。代わりに記録した人の名前だと、その人が立て替えたように読める */}
+            {[showDate ? dateLabel(entry.date) : "", entry.memo, payerOf(entry)].filter(Boolean).join("・")}
           </span>
         </span>
         <span className="entry-amount">{yen(entry.amount)}</span>
@@ -1218,6 +1247,10 @@ function MonthTab({
  * 相手が付け忘れた記録をこちらで直しても、返す相手が入れ替わらないようにする
  */
 const payerOf = (e: Entry): string => (e.settled !== undefined ? (e.paidBy ?? "") : e.addedBy);
+/** 相手は名前で、自分は「自分で」と書く */
+const payerLabel = (name: string, me: string): string => (name === me ? "自分で払った" : `${name || "名前なし"}が払った`);
+const PAY_SHARED = "shared";
+const PAY_PERSON = "person:";
 
 /* ---------- ダイアログ ---------- */
 
@@ -1293,6 +1326,7 @@ function EditDialog({
   entry,
   categories,
   me,
+  people,
   onClose,
   onSave,
   onDelete,
@@ -1300,6 +1334,7 @@ function EditDialog({
   entry: Entry;
   categories: Category[];
   me: string;
+  people: string[];
   onClose: () => void;
   onSave: (e: NewEntry) => void;
   onDelete: () => void;
@@ -1310,9 +1345,9 @@ function EditDialog({
   const [date, setDate] = useState(entry.date);
   const [memo, setMemo] = useState(entry.memo);
   const [pay, setPay] = useState<Pay>(payOf(entry));
-  // 相手の記録は相手の名前で、自分の記録は「自分で」と書く
-  const payer = payerOf(entry);
-  const who = payer === me ? "自分で払った" : `${payer || "名前なし"}が払った`;
+  const [payer, setPayer] = useState(payerOf(entry));
+  // 払った人の候補。今の記録の払った人が候補に無くても選べるようにする
+  const payers = people.includes(payerOf(entry)) ? people : [...people, payerOf(entry)];
   const amount = parseYen(amountText);
   const valid = amount >= 1 && amount <= AMOUNT_MAX;
   // 隠したカテゴリの記録でも、そのカテゴリのまま直せるようにする
@@ -1331,7 +1366,7 @@ function EditDialog({
             date,
             memo: cleanText(memo, MEMO_MAX),
             // 変えたときだけ書く
-            ...(pay !== payOf(entry) ? { pay } : {}),
+            ...(pay !== payOf(entry) || (pay !== "shared" && payer !== payerOf(entry)) ? { pay, paidBy: payer } : {}),
           });
         }}
       >
@@ -1366,10 +1401,27 @@ function EditDialog({
         </label>
         <label>
           <span>払った財布</span>
-          <select value={pay} onChange={(e) => setPay(e.target.value as Pay)}>
-            <option value="shared">共通の財布</option>
-            <option value="unsettled">{who}・未精算</option>
-            <option value="settled">{who}・精算済み</option>
+          <select
+            value={pay === "shared" ? PAY_SHARED : `${pay}:${payer}`}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === PAY_SHARED) return setPay("shared");
+              const at = v.indexOf(":");
+              setPay(v.slice(0, at) as Pay);
+              setPayer(v.slice(at + 1));
+            }}
+          >
+            <option value={PAY_SHARED}>共通の財布</option>
+            {payers.map((p) => (
+              <option key={`u:${p}`} value={`unsettled:${p}`}>
+                {payerLabel(p, me)}・未精算
+              </option>
+            ))}
+            {payers.map((p) => (
+              <option key={`s:${p}`} value={`settled:${p}`}>
+                {payerLabel(p, me)}・精算済み
+              </option>
+            ))}
           </select>
         </label>
         {entry.addedBy && <p className="muted">記録した人: {entry.addedBy}</p>}

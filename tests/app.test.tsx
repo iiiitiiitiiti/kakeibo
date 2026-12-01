@@ -115,9 +115,10 @@ describe("記録する", () => {
     const book = render();
     expect($(".date-text.full").textContent).toBe("11月22日(日)");
     expect($<HTMLButtonElement>(".submit").disabled).toBe(true);
+    // カテゴリは最初から食費
+    expect($<HTMLSelectElement>(".cat-select select").value).toBe("food");
 
     await type(["1", "2", "8", "0"]);
-    await pick(".cat-select select", "food");
     expect($(".amount").textContent).toBe("¥1,280");
     await click($(".submit"));
 
@@ -125,9 +126,9 @@ describe("記録する", () => {
     // 予算 10万 − これまでの 3万 − 今回の 1,280
     expect($(".toast").textContent).toContain("食費 ¥1,280 を記録");
     expect($(".toast").textContent).toContain("今月の残り ¥68,720");
-    // 記録したら金額とカテゴリは空に戻る
+    // 記録したら金額は空に、カテゴリは食費に戻る
     expect($(".amount").textContent).toBe("¥0");
-    expect($<HTMLSelectElement>(".cat-select select").value).toBe("");
+    expect($<HTMLSelectElement>(".cat-select select").value).toBe("food");
   });
 
   it("予算を超えたら超えた額を知らせ、予算が無ければ残りは出さない", async () => {
@@ -251,16 +252,43 @@ describe("未精算", () => {
     const book = render();
     await type(["9", "0", "0"]);
     await pick(".cat-select select", "food");
-    expect($(".pay-toggle").getAttribute("aria-pressed")).toBe("false");
-    await click($(".pay-toggle"));
-    expect($(".pay-toggle").getAttribute("aria-pressed")).toBe("true");
+    expect($<HTMLSelectElement>(".pay-select select").value).toBe("shared");
+    await pick(".pay-select select", "person:たろう");
+    expect($(".pay-select").className).toBe("pay-select on");
     await click($(".submit"));
 
-    expect(book.add).toHaveBeenCalledWith({ amount: 900, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled" });
+    expect(book.add).toHaveBeenCalledWith({
+      amount: 900,
+      categoryId: "food",
+      date: "2026-11-22",
+      memo: "",
+      pay: "unsettled",
+      paidBy: "たろう",
+    });
     // 立て替えた分も共通の出費として残りから引く
     expect($(".toast").textContent).toContain("食費 ¥900 を未精算で記録");
     expect($(".toast").textContent).toContain("今月の残り ¥69,100");
-    expect($(".pay-toggle").getAttribute("aria-pressed")).toBe("false");
+    expect($<HTMLSelectElement>(".pay-select select").value).toBe("shared");
+  });
+
+  it("相手が立て替えた分を、立て替えていない方が代わりに記録できる", async () => {
+    const book = render(makeBook({ recent: [entry({ id: "h", addedBy: "はなこ" })] }));
+    expect([...$<HTMLSelectElement>(".pay-select select").options].map((o) => o.textContent)).toEqual([
+      "共通の財布",
+      "自分で払った",
+      "はなこが払った",
+    ]);
+    await type(["5", "0", "0"]);
+    await pick(".pay-select select", "person:はなこ");
+    await click($(".submit"));
+    expect(book.add).toHaveBeenCalledWith({
+      amount: 500,
+      categoryId: "food",
+      date: "2026-11-22",
+      memo: "",
+      pay: "unsettled",
+      paidBy: "はなこ",
+    });
   });
 
   it("未精算の記録に印を付け、今月の画面に合計の入口を出す", async () => {
@@ -271,6 +299,20 @@ describe("未精算", () => {
 
     await click(document.querySelectorAll(".tabs button")[1]);
     expect($(".unsettled-link").textContent).toBe("未精算¥1,200");
+  });
+
+  it("代わりに記録した分は、一覧に払った人の名前を出す", () => {
+    render(
+      makeBook({
+        recent: [
+          entry({ id: "u1", addedBy: "たろう", settled: false, paidBy: "はなこ", memo: "薬局" }),
+          entry({ id: "n1", addedBy: "たろう" }),
+        ],
+      }),
+    );
+    const subs = [...document.querySelectorAll(".recent li .entry-sub")].map((el) => el.textContent);
+    expect(subs[0]).toMatch(/薬局・はなこ$/);
+    expect(subs[1]).toMatch(/たろう$/);
   });
 
   it("未精算が無ければ、今月の画面に入口を出さない", async () => {
@@ -330,15 +372,17 @@ describe("未精算", () => {
     await click(rows()[0]);
     expect([...paySelect().options].map((o) => o.textContent)).toEqual([
       "共通の財布",
+      "自分で払った・未精算",
       "はなこが払った・未精算",
+      "自分で払った・精算済み",
       "はなこが払った・精算済み",
     ]);
-    expect(paySelect().value).toBe("unsettled");
-    await choose("settled");
+    expect(paySelect().value).toBe("unsettled:はなこ");
+    await choose("settled:はなこ");
     await act(() => $<HTMLFormElement>("dialog form").requestSubmit());
     expect(book.update).toHaveBeenLastCalledWith(
       "t",
-      { amount: 700, categoryId: "food", date: "2026-11-22", memo: "", pay: "settled" },
+      { amount: 700, categoryId: "food", date: "2026-11-22", memo: "", pay: "settled", paidBy: "はなこ" },
       "はなこ",
     );
     await act(() => vi.advanceTimersByTime(300));
@@ -350,23 +394,33 @@ describe("未精算", () => {
     expect(book.update).toHaveBeenLastCalledWith("n", { amount: 300, categoryId: "food", date: "2026-11-22", memo: "" }, "たろう");
     await act(() => vi.advanceTimersByTime(300));
     await click(rows()[1]);
-    await choose("unsettled");
+    await choose("unsettled:たろう");
     await act(() => $<HTMLFormElement>("dialog form").requestSubmit());
     expect(book.update).toHaveBeenLastCalledWith(
       "n",
-      { amount: 300, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled" },
+      { amount: 300, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled", paidBy: "たろう" },
       "たろう",
     );
     await act(() => vi.advanceTimersByTime(300));
 
-    // 相手が付け忘れた記録をこちらで未精算にしても、払った人は記録した相手
+    // 自分が記録した分を、あとから相手が払ったことにもできる
+    await click(rows()[1]);
+    await choose("unsettled:はなこ");
+    await act(() => $<HTMLFormElement>("dialog form").requestSubmit());
+    expect(book.update).toHaveBeenLastCalledWith(
+      "n",
+      { amount: 300, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled", paidBy: "はなこ" },
+      "はなこ",
+    );
+    await act(() => vi.advanceTimersByTime(300));
+
+    // 相手が付け忘れた記録を開くと、払った人は記録した相手が最初に選ばれる候補になる
     await click(rows()[2]);
-    expect(paySelect().options[1].textContent).toBe("はなこが払った・未精算");
-    await choose("unsettled");
+    await choose("unsettled:はなこ");
     await act(() => $<HTMLFormElement>("dialog form").requestSubmit());
     expect(book.update).toHaveBeenLastCalledWith(
       "f",
-      { amount: 400, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled" },
+      { amount: 400, categoryId: "food", date: "2026-11-22", memo: "", pay: "unsettled", paidBy: "はなこ" },
       "はなこ",
     );
   });

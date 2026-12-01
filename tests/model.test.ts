@@ -27,6 +27,7 @@ import {
   paceFor,
   type CalcKey,
   totalsByCategory,
+  peopleOf,
   yen,
   type Entry,
 } from "../src/model";
@@ -318,5 +319,19 @@ describe("未精算", () => {
       ["たろう", 300, [300]],
       ["", 50, [50]],
     ]);
+  });
+});
+
+describe("peopleOf", () => {
+  it("自分を先頭に、記録した人と立て替えた人の名前を重ねずに並べる", () => {
+    const list = [
+      entry({ addedBy: "はなこ" }),
+      entry({ addedBy: "たろう", settled: false, paidBy: "はなこ" }),
+      entry({ addedBy: "", settled: true, paidBy: "じろう" }),
+      // 共通の財布の記録に残った古い paidBy は数えない
+      entry({ addedBy: "たろう", paidBy: "だれか" }),
+    ];
+    expect(peopleOf(list, "たろう")).toEqual(["たろう", "はなこ", "じろう"]);
+    expect(peopleOf([], "たろう")).toEqual(["たろう"]);
   });
 });

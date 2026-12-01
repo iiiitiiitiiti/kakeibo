@@ -117,6 +117,8 @@
 }
 
 html {
+  /* 端で引っぱっても画面ごと動かさない。動くと上の帯とお知らせも一緒にずれる（iPhone のホーム画面から開いたとき） */
+  overscroll-behavior-y: none;
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
@@ -680,29 +682,31 @@ input::placeholder {
   min-width: 0;
 }
 /* 自分の財布で払った（未精算）記録にする切り替え。選んだ日付と同じ色で「いつもと違う」ことを示す */
-.pay-toggle {
-  min-height: var(--field);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  background: var(--surface);
+/* 払った財布（共通の財布・自分・相手）。文字は 16px のまま（iPhone で拡大されないように） */
+.pay-select {
+  display: block;
+  min-width: 0;
+}
+.pay-select select {
+  width: auto;
+  max-width: 9em;
+  padding-left: var(--space-3);
+  padding-right: var(--space-6);
+  background-position:
+    calc(100% - 15px) 50%,
+    calc(100% - 10px) 50%;
   color: var(--muted);
-  font-size: var(--font-s);
   font-weight: 600;
-  white-space: nowrap;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition:
     background-color var(--t) ease,
     color var(--t) ease,
-    border-color var(--t) ease,
-    transform var(--t-fast) var(--ease-out);
+    border-color var(--t) ease;
 }
-.pay-toggle:active {
-  transform: scale(0.96);
-}
-.pay-toggle.on {
+.pay-select.on select {
   border-color: transparent;
-  background: var(--accent-soft);
+  background-color: var(--accent-soft);
   color: var(--accent);
 }
 @media (max-width: 359px) {
@@ -710,9 +714,12 @@ input::placeholder {
   .memo-field input {
     padding: 0 var(--space-3);
   }
-  .pay-toggle {
-    padding: 0 var(--space-2);
+  .memo-field input::placeholder {
     font-size: var(--font-xs);
+  }
+  .pay-select select {
+    max-width: 7.5em;
+    padding-left: var(--space-2);
   }
 }
 
