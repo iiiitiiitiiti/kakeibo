@@ -1,0 +1,53 @@
+name: Send reports to Discord
+
+# 週と月のまとめを Discord へ送る（docs/decisions/007）。
+# 毎朝動かし、月曜なら先週分・1日なら先月分を送る。ほかの日は何もせずに終わる。
+# 送り先（DISCORD_WEBHOOK_URL）と家計簿の鍵（BOOK_KEY）は GitHub のシークレットから渡す。
+# このリポは公開で、ここの記録も誰でも読める。金額や鍵を出す手順（中身を echo する・DRY_RUN）をここに足さない。
+
+on:
+  schedule:
+    # 日本時間の 7:55。GitHub の時刻は世界時で、毎時 0 分は混んで遅れやすいので少し前にずらす
+    - cron: "55 22 * * *"
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 送るまとめ（auto は今日が月曜なら週・1日なら月）
+        type: choice
+        options: [auto, week, month]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: report
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      # スクリプトは Node の標準の機能だけで動くので npm ci は要らない。.ts をそのまま読める版を使う
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Send
+        env:
+          BOOK_KEY: ${{ secrets.BOOK_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          REPORT_KIND: ${{ inputs.kind || 'auto' }}
+        run: node scripts/send-report.ts
+      # 公開のリポでは、60日コミットが無いと時刻で動く流れが止められる。有効にし直して止まらないようにする
+      - name: Keep the schedule alive
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/report.yml/enable"
