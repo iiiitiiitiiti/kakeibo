@@ -126,7 +126,11 @@ erDiagram
 
 ## 週と月のまとめ
 
-- 毎週月曜の朝に先週（月〜日）のまとめを、毎月1日の朝に先月のまとめを Discord へ送る（2026-12-01 ユーザー依頼。経緯は `docs/decisions/007_weekly-monthly-report.md`）。送り先は公開の知らせと同じ `DISCORD_WEBHOOK_URL`。
+- 毎週月曜の朝に先週（月〜日）のまとめを、毎月1日の朝に先月のまとめを Discord へ送る（2026-12-01 ユーザー依頼。経緯は `docs/decisions/007_weekly-monthly-report.md`）。
+- 送り先はまとめ用のチャンネルで、GitHub のシークレット `DISCORD_REPORT_WEBHOOK_URL`。公開の知らせ（`DISCORD_WEBHOOK_URL`）とは別にする（2026-12-02 ユーザー依頼。経緯は `docs/decisions/009_report-own-channel.md`）。
+  - 入っていなければ、毎朝の分は送らずに成功で終わる。公開の知らせの送り先へ代わりに送ることはしない。
+  - 登録: Discord でまとめ用のチャンネルのウェブフックを作り、URL をコピーする。その状態で PowerShell から次を打つ。URL はチャットに貼らない。
+    - `Get-Clipboard | gh secret set DISCORD_REPORT_WEBHOOK_URL -R iiiitiiitiiti/kakeibo`
 - 中身（本人が選んだ）:
   - 週: 先週の合計・カテゴリ別・今月の残り。今月の残りは、月の予算とカテゴリごとの予算のうち決めてあるものを並べる（月の予算は「全体」と書く。まだ使っていないカテゴリも出す）。
   - 月: 先月の合計と予算との差・カテゴリ別（予算のあるカテゴリは予算との差も）・未精算の合計（送る時点。月をまたいだ全部）。

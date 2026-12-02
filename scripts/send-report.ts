@@ -8,7 +8,7 @@
  *
  * 環境変数:
  *   BOOK_KEY             家計簿の鍵（共有リンクの #k= の後ろ）。GitHub のシークレットから渡す
- *   DISCORD_WEBHOOK_URL  送り先。公開の知らせと同じ
+ *   DISCORD_REPORT_WEBHOOK_URL  送り先。まとめ用のチャンネル（公開の知らせとは別。docs/decisions/009）
  *   REPORT_KIND          auto（月曜なら週・1日なら月。既定）／week／month
  * 手元で確かめるとき:
  *   DRY_RUN=1            送らずに文面を出す（Actions では使わない。記録に残るため）
@@ -126,8 +126,8 @@ async function main(): Promise<void> {
 
   const dryRun = Boolean(env.DRY_RUN);
   const key = /[0-9a-f]{32}/.exec(env.BOOK_KEY ?? "")?.[0];
-  const webhook = (env.DISCORD_WEBHOOK_URL ?? "").replace(/\s/g, "");
-  const missing = !key ? "BOOK_KEY" : !webhook && !dryRun ? "DISCORD_WEBHOOK_URL" : "";
+  const webhook = (env.DISCORD_REPORT_WEBHOOK_URL ?? "").replace(/\s/g, "");
+  const missing = !key ? "BOOK_KEY" : !webhook && !dryRun ? "DISCORD_REPORT_WEBHOOK_URL" : "";
   if (missing) {
     // 毎朝の分は、シークレットを入れる前でも失敗にしない（公開の知らせと同じ扱い）。手で動かしたときは失敗にして気づけるようにする
     if (manual) throw new Failure(`${missing} が無いので送れません`);

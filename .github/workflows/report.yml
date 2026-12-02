@@ -2,7 +2,7 @@ name: Send reports to Discord
 
 # 週と月のまとめを Discord へ送る（docs/decisions/007）。
 # 毎朝動かし、月曜なら先週分・1日なら先月分を送る。ほかの日は何もせずに終わる。
-# 送り先（DISCORD_WEBHOOK_URL）と家計簿の鍵（BOOK_KEY）は GitHub のシークレットから渡す。
+# 送り先（DISCORD_REPORT_WEBHOOK_URL。公開の知らせとは別のチャンネル）と家計簿の鍵（BOOK_KEY）は GitHub のシークレットから渡す。
 # このリポは公開で、ここの記録も誰でも読める。金額や鍵を出す手順（中身を echo する・DRY_RUN）をここに足さない。
 
 on:
@@ -41,7 +41,7 @@ jobs:
       - name: Send
         env:
           BOOK_KEY: ${{ secrets.BOOK_KEY }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_REPORT_WEBHOOK_URL: ${{ secrets.DISCORD_REPORT_WEBHOOK_URL }}
           REPORT_KIND: ${{ inputs.kind || 'auto' }}
         run: node scripts/send-report.ts
       # 公開のリポでは、60日コミットが無いと時刻で動く流れが止められる。有効にし直して止まらないようにする
