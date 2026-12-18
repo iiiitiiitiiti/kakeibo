@@ -6,6 +6,7 @@ import {
   categoryBudgetFromDoc,
   categoryFromDoc,
   entryFromDoc,
+  incomeFromDoc,
   jstDate,
   kindsDue,
   lastWeek,
@@ -69,6 +70,13 @@ describe("保存先から読んだ形", () => {
     );
     expect(e).toEqual({ id: "e1", amount: 1200, categoryId: "daily", date: "2026-11-25", memo: "", addedBy: "", createdAt: 0, settled: false, paidBy: "はなこ" });
     expect(entryFromDoc(doc("e2", { amount: { integerValue: "5" } })).settled).toBeUndefined();
+  });
+
+  it("収入は金額と日付だけを写し、収入の印を付ける", () => {
+    const e = incomeFromDoc(
+      doc("i1", { amount: { integerValue: "80000" }, date: { stringValue: "2026-11-25" }, memo: { stringValue: "給料" }, addedBy: { stringValue: "はなこ" } }),
+    );
+    expect(e).toEqual({ id: "i1", amount: 80000, categoryId: "", date: "2026-11-25", memo: "", addedBy: "", createdAt: 0, income: true });
   });
 
   it("カテゴリ・予算・カテゴリごとの予算を読む。形の違う文書は捨てる", () => {
@@ -179,7 +187,9 @@ describe("月のまとめ", () => {
       { month: "2026-12", categoryId: "eatout", amount: 1000 },
     ],
     unsettled: [entry({ amount: 2000, settled: false, paidBy: "たろう" }), entry({ amount: 1200, settled: false, paidBy: "はなこ", date: "2026-10-30" })],
+    incomes: [] as Entry[],
   };
+  const income = (amount: number): Entry => entry({ amount, categoryId: "", income: true });
 
   it("先月の合計と予算との差、カテゴリ別、未精算の合計を出す。超えたカテゴリに印を付ける", () => {
     const text = monthText(base);
@@ -202,6 +212,21 @@ describe("月のまとめ", () => {
     expect(monthText({ ...base, budgets: [{ month: "2026-11", amount: 70000 }] })).toContain("合計 **¥71,300**（予算 ¥70,000・¥1,300 超え）");
     const plain = monthText({ ...base, budgets: [], categoryBudgets: [], unsettled: [] });
     expect(plain).not.toMatch(/予算|未精算|⚠️/);
+  });
+
+  it("収入があれば、支出の行のあとに収入と「収入−支出」を出す", () => {
+    const text = monthText({ ...base, incomes: [income(150000), income(20000)] });
+    expect(text.split("\n").slice(-3)).toEqual(["収入 **¥170,000**", "収入−支出 **¥98,700**", "未精算 **¥3,200**"]);
+    // 支出の方が多ければマイナスで出す
+    expect(monthText({ ...base, incomes: [income(50000)] })).toContain("収入−支出 **−¥21,300**");
+    // 収入の無い月は今までと同じ文面
+    expect(monthText(base)).not.toContain("収入");
+  });
+
+  it("支出が無く収入だけある月は「支出の記録はありませんでした」と書く", () => {
+    expect(monthText({ ...base, entries: [], unsettled: [], incomes: [income(80000)] })).toBe(
+      ["## かけいぼ 2026年11月のまとめ", "支出の記録はありませんでした", "収入 **¥80,000**", "収入−支出 **¥80,000**"].join("\n"),
+    );
   });
 
   it("記録の無い月はそう書く。未精算が残っていればそれは出す", () => {

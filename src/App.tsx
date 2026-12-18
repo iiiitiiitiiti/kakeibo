@@ -52,6 +52,7 @@ import {
   type Category,
   type Operator,
   type Entry,
+  type NewIncome,
   type Pay,
 } from "./model";
 import { useBook, type NewEntry } from "./useBook";
@@ -424,8 +425,8 @@ function BookScreen({
   if (book.state === "denied") return <NoKey onKey={onKey} denied />;
 
   const removeEntry = (e: Entry) => {
-    book.remove(e.id);
-    showToast(`${yen(e.amount)} を消しました`, { label: "元に戻す", run: () => book.restore(e) });
+    book.remove(e.id, e.income);
+    showToast(`${e.income ? "収入 " : ""}${yen(e.amount)} を消しました`, { label: "元に戻す", run: () => book.restore(e) });
   };
 
   return (
@@ -482,6 +483,7 @@ function BookScreen({
           allCategories={categories}
           recent={book.recent}
           memoSource={book.monthEntries}
+          incomeMemoSource={book.monthIncomes}
           loading={book.state === "loading"}
           today={today}
           startDate={startDate}
@@ -521,6 +523,12 @@ function BookScreen({
               note,
             );
           }}
+          onAddIncome={(e) => {
+            const id = book.addIncome(e);
+            setFlashId(id);
+            // 収入は予算と関係しないので、残りの知らせは出さない
+            showToast(`収入 ${yen(e.amount)} を記録`, { label: "取り消す", run: () => book.remove(id, true) });
+          }}
           onOpen={(entry) => openDialog({ kind: "edit", entry })}
           onEditCategories={() => openDialog({ kind: "categories" })}
         />
@@ -532,6 +540,7 @@ function BookScreen({
           enter={enter}
           ready={book.monthReady}
           entries={book.monthEntries}
+          incomes={book.monthIncomes}
           categories={categories}
           budget={budget}
           catBudgets={catBudgets}
@@ -561,7 +570,9 @@ function BookScreen({
             people={people}
             onClose={() => closeDialog()}
             onSave={(e) => {
-              book.update(dialog.entry.id, e, e.paidBy ?? payerOf(dialog.entry));
+              // 収入にはカテゴリや財布が無いので、金額・日付・メモだけを書く
+              if (dialog.entry.income) book.updateIncome(dialog.entry.id, { amount: e.amount, date: e.date, memo: e.memo });
+              else book.update(dialog.entry.id, e, e.paidBy ?? payerOf(dialog.entry));
               closeDialog();
               showToast("直しました");
             }}
@@ -673,6 +684,7 @@ function RecordTab({
   allCategories,
   recent,
   memoSource,
+  incomeMemoSource,
   loading,
   today,
   startDate,
@@ -682,13 +694,17 @@ function RecordTab({
   colorOf,
   isFresh,
   onAdd,
+  onAddIncome,
   onOpen,
   onEditCategories,
 }: {
   categories: Category[];
   allCategories: Category[];
+  /** 最近の記録（支出と収入が混ざる） */
   recent: Entry[];
   memoSource: Entry[];
+  /** 収入のメモの候補を出す元 */
+  incomeMemoSource: Entry[];
   loading: boolean;
   today: string;
   /** カレンダーで選んでから開いたときの日付。無ければ今日で始める */
@@ -700,10 +716,13 @@ function RecordTab({
   colorOf: (id: string) => string;
   isFresh: (id: string) => boolean;
   onAdd: (e: NewEntry) => void;
+  onAddIncome: (e: NewIncome) => void;
   onOpen: (e: Entry) => void;
   onEditCategories: () => void;
 }) {
   const [expr, setExpr] = useState("");
+  // 支出と収入の切り替え。収入を記録したら支出に戻す（ふだん記録するのは支出なので）
+  const [income, setIncome] = useState(false);
   // 自分で選んだカテゴリ。選んでいなければ食費にしておく
   const [catId, setCatId] = useState<string | null>(null);
   // 自分で選んだ日付だけ持つ。選んでいなければ今日（日をまたいでも付いていく）。
@@ -729,11 +748,15 @@ function RecordTab({
   // 選んでいたカテゴリが隠されたら最初の選択に戻す
   const pickedCat = catId ?? FIRST_CATEGORY_ID;
   const chosen = categories.some((c) => c.id === pickedCat) ? pickedCat : null;
-  const ready = amountOk && chosen !== null;
+  const ready = amountOk && (income || chosen !== null);
 
+  // 支出のメモと収入のメモは混ぜない
   const suggestions = useMemo(
-    () => memoSuggestions([...recent, ...memoSource], chosen),
-    [recent, memoSource, chosen],
+    () =>
+      income
+        ? memoSuggestions([...recent.filter((e) => e.income), ...incomeMemoSource], null)
+        : memoSuggestions([...recent.filter((e) => !e.income), ...memoSource], chosen),
+    [income, recent, memoSource, incomeMemoSource, chosen],
   );
 
   const press = (key: CalcKey) => {
@@ -758,7 +781,15 @@ function RecordTab({
   }, []);
 
   const submit = () => {
-    if (!ready || !chosen) return;
+    if (!ready) return;
+    if (income) {
+      onAddIncome({ amount, date, memo: cleanText(memo, MEMO_MAX) });
+      setExpr("");
+      setMemo("");
+      setIncome(false);
+      return;
+    }
+    if (!chosen) return;
     onAdd({
       amount,
       categoryId: chosen,
@@ -782,13 +813,23 @@ function RecordTab({
           ? "金額が0円以下です"
           : amount > AMOUNT_MAX
             ? `${yen(AMOUNT_MAX)}までにしてください`
-            : chosen === null
-              ? "カテゴリを選んでください"
-              : "記録する";
+            : income
+              ? "収入を記録する"
+              : chosen === null
+                ? "カテゴリを選んでください"
+                : "記録する";
 
   return (
     <main className={`record ${enter}`}>
-      <section className="entry-card" aria-label="記録する">
+      <section className={income ? "entry-card income" : "entry-card"} aria-label="記録する">
+        <div className="kind-switch" role="group" aria-label="記録する種類">
+          <button type="button" aria-pressed={!income} onClick={() => setIncome(false)}>
+            支出
+          </button>
+          <button type="button" aria-pressed={income} onClick={() => setIncome(true)}>
+            収入
+          </button>
+        </div>
         <div className="display">
           <p className="expr" aria-hidden={!hasOperator(expr)}>
             {hasOperator(expr) ? formatExpr(expr) : "\u00a0"}
@@ -803,6 +844,13 @@ function RecordTab({
         </div>
 
         <div className="pick-row">
+          {income ? (
+            // 収入は種類を持たない。行の高さを変えないよう、カテゴリの場所に札を置く
+            <p className="income-tag">
+              <span className="dot income" aria-hidden="true" />
+              収入
+            </p>
+          ) : (
           <label className="cat-select">
             <span className="sr-only">カテゴリ</span>
             <span className={`dot ${chosen ? colorOf(chosen) : "none"}`} aria-hidden="true" />
@@ -824,6 +872,7 @@ function RecordTab({
               <option value={EDIT_CATEGORIES}>＋ カテゴリを足す・直す</option>
             </select>
           </label>
+          )}
           <label className={date === today ? "date-field" : "date-field other"}>
             <span className="sr-only">日付</span>
             <span className="date-text full" aria-hidden="true">
@@ -847,7 +896,7 @@ function RecordTab({
           <input
             value={memo}
             maxLength={MEMO_MAX}
-            placeholder="メモ(店名など)"
+            placeholder={income ? "メモ(入れた人など)" : "メモ(店名など)"}
             list="memo-suggestions"
             autoComplete="off"
             onChange={(e) => setMemo(e.target.value)}
@@ -862,6 +911,7 @@ function RecordTab({
             ))}
           </datalist>
         </label>
+          {!income && (
           <label className={payer !== null ? "pay-select on" : "pay-select"}>
             <span className="sr-only">払った財布</span>
             <select
@@ -879,6 +929,7 @@ function RecordTab({
               ))}
             </select>
           </label>
+          )}
         </div>
 
         <div className="keypad" role="group" aria-label="電卓">
@@ -950,11 +1001,11 @@ function EntryRow({
 }) {
   return (
     <li className={flash ? "flash" : undefined}>
-      <button type="button" className="entry" onClick={onOpen}>
-        <span className={`dot ${color}`} aria-hidden="true" />
+      <button type="button" className={entry.income ? "entry income" : "entry"} onClick={onOpen}>
+        <span className={`dot ${entry.income ? "income" : color}`} aria-hidden="true" />
         <span className="entry-main">
           <span className="entry-cat">
-            {category.name}
+            {entry.income ? "収入" : category.name}
             {entry.settled === false && <span className="unsettled-tag">未精算</span>}
             {entry.pending && <span className="pending">送信待ち</span>}
           </span>
@@ -963,7 +1014,10 @@ function EntryRow({
             {[showDate ? dateLabel(entry.date) : "", entry.memo, payerOf(entry)].filter(Boolean).join("・")}
           </span>
         </span>
-        <span className="entry-amount">{yen(entry.amount)}</span>
+        <span className="entry-amount">
+          {entry.income && "+"}
+          {yen(entry.amount)}
+        </span>
       </button>
     </li>
   );
@@ -978,6 +1032,7 @@ function MonthTab({
   enter,
   ready,
   entries,
+  incomes,
   categories,
   budget,
   catBudgets,
@@ -996,6 +1051,8 @@ function MonthTab({
   /** その月の記録を読み終えたか */
   ready: boolean;
   entries: Entry[];
+  /** その月の収入（合計・予算・カレンダーには入れない） */
+  incomes: Entry[];
   categories: Category[];
   budget: number | null;
   /** カテゴリの ID → その月の予算（決めているものだけ） */
@@ -1012,6 +1069,7 @@ function MonthTab({
   const thisMonth = monthOf(today);
   const [selected, setSelected] = useState<string | null>(null);
   const [openCat, setOpenCat] = useState<string | null>(null);
+  const [openIncome, setOpenIncome] = useState(false);
   // 月を変えたら日の選択と開いた内訳を戻し、進んだ向きから入ってくるように見せる
   const [shownMonth, setShownMonth] = useState(month);
   const [slide, setSlide] = useState("");
@@ -1020,9 +1078,11 @@ function MonthTab({
     setShownMonth(month);
     setSelected(null);
     setOpenCat(null);
+    setOpenIncome(false);
   }
   const weeks = calendarWeeks(month, entries);
   const total = sum(entries);
+  const incomeTotal = sum(incomes);
   const totals = totalsByCategory(entries, categories);
   const topTotal = Math.max(1, ...totals.map((t) => t.total));
   // 月の記録を全部並べることはしない。カレンダーで選んだ日の分だけ出す（2026-11-22 ユーザー依頼）
@@ -1109,6 +1169,41 @@ function MonthTab({
           <strong>{yen(unsettledTotal)}</strong>
           <ChevronIcon dir="right" />
         </button>
+      )}
+
+      {incomes.length > 0 && (
+        // 収入はその月にあるときだけ出す。押すとその月の収入が並ぶ（カテゴリ別と同じ開き方）
+        <section className="income-sum" aria-label="収入">
+          <button
+            type="button"
+            className="cat-total income-total"
+            aria-expanded={openIncome}
+            onClick={() => setOpenIncome(!openIncome)}
+          >
+            <span className="bar-label">収入</span>
+            <span className="bar-value">{yen(incomeTotal)}</span>
+            <ChevronIcon dir="down" />
+            {/* 支出を読み終える前は差が分からないので出さない。未精算の支出も引くので、財布の残高ではない */}
+            <span className="cat-budget">収入−支出 {shown(incomeTotal - total)}</span>
+          </button>
+          <div className={openIncome ? "fold open" : "fold"} inert={!openIncome}>
+            <ul className="entries inner">
+              {[...incomes]
+                .sort((x, y) => (x.date === y.date ? y.createdAt - x.createdAt : x.date < y.date ? 1 : -1))
+                .map((e) => (
+                  <EntryRow
+                    key={e.id}
+                    entry={e}
+                    category={categoryOf(e.categoryId, categories)}
+                    color=""
+                    flash={isFresh(e.id)}
+                    showDate
+                    onOpen={() => onOpen(e)}
+                  />
+                ))}
+            </ul>
+          </div>
+        </section>
       )}
 
       {/* 記録が届く前から場所だけ置いておき、届いたら開く（下のカレンダーが急に飛ばないように） */}
@@ -1354,7 +1449,7 @@ function EditDialog({
   const choices = categories.filter((c) => !c.hidden || c.id === current.id);
 
   return (
-    <Dialog title="記録を直す" onClose={onClose}>
+    <Dialog title={entry.income ? "収入を直す" : "記録を直す"} onClose={onClose}>
       <form
         className="fields"
         onSubmit={(e) => {
@@ -1381,6 +1476,7 @@ function EditDialog({
           />
           {!valid && <small className="error">1円から{yen(AMOUNT_MAX)}までで入れてください</small>}
         </label>
+        {!entry.income && (
         <label>
           <span>カテゴリ</span>
           <select value={catId} onChange={(e) => setCatId(e.target.value)}>
@@ -1391,6 +1487,7 @@ function EditDialog({
             ))}
           </select>
         </label>
+        )}
         <label>
           <span>日付</span>
           <input type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} />
@@ -1399,6 +1496,7 @@ function EditDialog({
           <span>メモ</span>
           <input value={memo} maxLength={MEMO_MAX} onChange={(e) => setMemo(e.target.value)} autoComplete="off" />
         </label>
+        {!entry.income && (
         <label>
           <span>払った財布</span>
           <select
@@ -1424,6 +1522,7 @@ function EditDialog({
             ))}
           </select>
         </label>
+        )}
         {entry.addedBy && <p className="muted">記録した人: {entry.addedBy}</p>}
         <div className="row end">
           <button className="btn danger-ghost" type="button" onClick={onDelete}>

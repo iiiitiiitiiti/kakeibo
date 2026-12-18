@@ -86,6 +86,22 @@ export function entryFromDoc(d: RestDoc): Entry {
   };
 }
 
+/** 収入。金額と日付だけを写す（メモと記録した人は載せない） */
+export function incomeFromDoc(d: RestDoc): Entry {
+  const f = d.fields ?? {};
+  const date = str(f.date);
+  return {
+    id: idOf(d),
+    amount: num(f.amount) ?? 0,
+    categoryId: "",
+    date: isDate(date) ? date : "1970-01-01",
+    memo: "",
+    addedBy: "",
+    createdAt: 0,
+    income: true,
+  };
+}
+
 export function categoryFromDoc(d: RestDoc): Category {
   const f = d.fields ?? {};
   return {
@@ -178,12 +194,16 @@ export interface MonthData {
   categoryBudgets: readonly CategoryBudget[];
   /** 送る時点で未精算の記録（月をまたいだ全部） */
   unsettled: readonly Entry[];
+  /** その月の収入（共通の財布に入ったお金） */
+  incomes: readonly Entry[];
 }
 
 export function monthText(p: MonthData): string {
   const lines = [`## かけいぼ ${monthLabel(p.month)}のまとめ`];
+  const income = sum(p.incomes);
   if (p.entries.length === 0) {
-    lines.push(NO_ENTRIES);
+    // 収入だけある月は、何も記録が無いように読めないよう「支出の」と書く
+    lines.push(income > 0 ? "支出の記録はありませんでした" : NO_ENTRIES);
   } else {
     const total = sum(p.entries);
     const budget = budgetFor(p.month, p.budgets);
@@ -196,6 +216,8 @@ export function monthText(p: MonthData): string {
       lines.push(`- ${plain(t.category.name)} ${yen(t.total)}${note}${mark}`);
     }
   }
+  // 収入の無い月は今までと同じ文面にする。「収入−支出」は未精算の支出も引くので、財布の残高とは呼ばない
+  if (income > 0) lines.push(`収入 **${yen(income)}**`, `収入−支出 **${yen(income - sum(p.entries))}**`);
   const unsettled = sum(p.unsettled.filter((e) => e.settled === false));
   if (unsettled > 0) lines.push(`未精算 **${yen(unsettled)}**`);
   return lines.join("\n");

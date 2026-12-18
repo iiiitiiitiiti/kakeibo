@@ -29,7 +29,39 @@ export interface Entry {
   settled?: boolean;
   /** 自分の財布で払った人の呼び名（settled を持つ記録だけ。呼び名を決めていなければ空） */
   paidBy?: string;
+  /**
+   * 共通の財布に入ったお金（収入）。保存先では支出と別の incomes に置き、ここで印を付けて同じ形で扱う。
+   * 収入は categoryId が空で、合計・予算に使う配列には入れない（docs/decisions/010）
+   */
+  income?: true;
 }
+
+/** 収入として書く中身 */
+export interface NewIncome {
+  amount: number;
+  date: string;
+  memo: string;
+}
+
+/**
+ * 保存先へ足す収入の中身。キーは firestore.rules の validIncome と揃える（tests/rules.test.ts が照合する）。
+ * 時刻は書く側の値（serverTimestamp など）を受け取る
+ */
+export const incomeCreate = <T>(e: NewIncome, addedBy: string, createdAt: T) => ({
+  amount: e.amount,
+  date: e.date,
+  memo: e.memo,
+  addedBy,
+  createdAt,
+});
+
+/** 保存先の収入を直す中身。カテゴリや財布は持たない */
+export const incomeUpdate = <T>(e: NewIncome, updatedAt: T) => ({
+  amount: e.amount,
+  date: e.date,
+  memo: e.memo,
+  updatedAt,
+});
 
 /** どの財布で払ったか。shared は共通の財布、あとの2つは自分の財布（返してもらう前・返してもらった後） */
 export type Pay = "shared" | "unsettled" | "settled";

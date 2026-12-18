@@ -20,6 +20,7 @@ import {
   categoryBudgetFromDoc,
   categoryFromDoc,
   entryFromDoc,
+  incomeFromDoc,
   jstDate,
   kindsDue,
   lastWeek,
@@ -50,27 +51,33 @@ interface Filter {
   value: RestValue;
 }
 
-/** 記録を条件で読む（アプリが今月・未精算を読むのと同じ条件） */
-async function entries(book: string, filters: Filter[]) {
+/** 記録を条件で読む（アプリが今月・未精算を読むのと同じ条件）。収入は incomes から読む */
+async function entries(book: string, filters: Filter[], collectionId: "entries" | "incomes" = "entries") {
   const fieldFilters = filters.map((f) => ({ fieldFilter: { field: { fieldPath: f.field }, op: f.op, value: f.value } }));
   const rows = (await call("記録の読み込み", `${book}:runQuery`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       structuredQuery: {
-        from: [{ collectionId: "entries" }],
+        from: [{ collectionId }],
         where: fieldFilters.length === 1 ? fieldFilters[0] : { compositeFilter: { op: "AND", filters: fieldFilters } },
       },
     }),
   })) as { document?: RestDoc }[];
-  return rows.flatMap((r) => (r.document ? [entryFromDoc(r.document)] : []));
+  const read = collectionId === "incomes" ? incomeFromDoc : entryFromDoc;
+  return rows.flatMap((r) => (r.document ? [read(r.document)] : []));
 }
 
-const between = (book: string, from: string, to: string) =>
-  entries(book, [
-    { field: "date", op: "GREATER_THAN_OR_EQUAL", value: { stringValue: from } },
-    { field: "date", op: "LESS_THAN_OR_EQUAL", value: { stringValue: to } },
-  ]);
+// 収入が読めなければ、収入の抜けたまとめを送らずに止める（読み込みの失敗で全体が止まる）
+const between = (book: string, from: string, to: string, collectionId: "entries" | "incomes" = "entries") =>
+  entries(
+    book,
+    [
+      { field: "date", op: "GREATER_THAN_OR_EQUAL", value: { stringValue: from } },
+      { field: "date", op: "LESS_THAN_OR_EQUAL", value: { stringValue: to } },
+    ],
+    collectionId,
+  );
 
 /** カテゴリや予算を全部読む */
 async function list(book: string, name: string): Promise<RestDoc[]> {
@@ -110,6 +117,7 @@ async function textFor(kind: ReportKind, book: string, today: string): Promise<s
     budgets,
     categoryBudgets,
     unsettled: await entries(book, [{ field: "settled", op: "EQUAL", value: { booleanValue: false } }]),
+    incomes: await between(book, ...monthRange(month), "incomes"),
   });
 }
 

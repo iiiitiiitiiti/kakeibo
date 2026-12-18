@@ -51,7 +51,10 @@ const makeBook = (over: Record<string, unknown> = {}) => ({
   budgets: [{ month: "2026-11", amount: 100000 }],
   categoryBudgets: [] as { month: string; categoryId: string; amount: number }[],
   unsettled: [] as Entry[],
+  monthIncomes: [] as Entry[],
   add: vi.fn(() => "new-id"),
+  addIncome: vi.fn(() => "income-id"),
+  updateIncome: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
   restore: vi.fn(),
@@ -648,5 +651,96 @@ describe("今月", () => {
     expect($(".date-text.full").textContent).toBe("11月22日(日)");
     expect($(".date-field").className).not.toContain("other");
     expect($<HTMLInputElement>(".memo-field input").placeholder).toBe("メモ(店名など)");
+  });
+});
+
+describe("収入", () => {
+  const showModal = () => {
+    HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    };
+    window.matchMedia ??= (() => ({ matches: false })) as unknown as typeof window.matchMedia;
+  };
+  const income = (p: Partial<Entry>): Entry => entry({ categoryId: "", income: true, ...p });
+  const switchTo = (label: string) =>
+    click([...document.querySelectorAll(".kind-switch button")].find((b) => b.textContent === label)!);
+
+  it("収入に切り替えて記録すると、予算の知らせを出さずに記録し、支出に戻る。取り消しは収入を消す", async () => {
+    const book = render();
+    await switchTo("収入");
+    // カテゴリと払った財布は出さない
+    expect(document.querySelector(".cat-select")).toBeNull();
+    expect(document.querySelector(".pay-select")).toBeNull();
+    expect($(".income-tag").textContent).toBe("収入");
+    await type(["5", "0", "0", "0", "0"]);
+    await fill(".memo-field input", "たろう入金");
+    expect($(".submit").textContent).toBe("収入を記録する");
+    await click($(".submit"));
+
+    expect(book.addIncome).toHaveBeenCalledWith({ amount: 50000, date: "2026-11-22", memo: "たろう入金" });
+    expect(book.add).not.toHaveBeenCalled();
+    expect($(".toast").textContent).toContain("収入 ¥50,000 を記録");
+    expect($(".toast").textContent).not.toContain("残り");
+    // 支出に戻り、カテゴリは食費
+    expect($('.kind-switch button[aria-pressed="true"]').textContent).toBe("支出");
+    expect($<HTMLSelectElement>(".cat-select select").value).toBe("food");
+
+    await click([...document.querySelectorAll(".toast button")].find((b) => b.textContent === "取り消す")!);
+    expect(book.remove).toHaveBeenCalledWith("income-id", true);
+  });
+
+  it("最近の記録では、収入を「収入」と＋付きの金額で出す", () => {
+    render(makeBook({ recent: [income({ amount: 80000, memo: "給料", addedBy: "はなこ" }), entry({ amount: 500 })] }));
+    const rows = [...document.querySelectorAll(".recent .entry")];
+    expect(rows[0].querySelector(".entry-cat")!.textContent).toBe("収入");
+    expect(rows[0].querySelector(".entry-amount")!.textContent).toBe("+¥80,000");
+    expect(rows[0].querySelector(".entry-sub")!.textContent).toContain("給料・はなこ");
+    expect(rows[1].querySelector(".entry-amount")!.textContent).toBe("¥500");
+  });
+
+  it("収入を直す画面にはカテゴリと財布を出さず、直すと金額・日付・メモだけを書く。消すと収入として元に戻せる", async () => {
+    showModal();
+    const got = income({ id: "i1", amount: 80000, memo: "給料" });
+    const book = render(makeBook({ recent: [got] }));
+    await click($(".recent .entry"));
+    expect($("#dlg-title").textContent).toBe("収入を直す");
+    expect(document.querySelectorAll("dialog select").length).toBe(0);
+    await fill('dialog input[inputmode="numeric"]', "81000");
+    await act(() => $<HTMLFormElement>("dialog form").requestSubmit());
+    expect(book.updateIncome).toHaveBeenCalledWith("i1", { amount: 81000, date: "2026-11-22", memo: "給料" });
+    expect(book.update).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTime(300));
+
+    await click($(".recent .entry"));
+    await click([...document.querySelectorAll("dialog button")].find((b) => b.textContent === "消す")!);
+    expect(book.remove).toHaveBeenCalledWith("i1", true);
+    expect($(".toast").textContent).toContain("収入 ¥80,000 を消しました");
+    await click([...document.querySelectorAll(".toast button")].find((b) => b.textContent === "元に戻す")!);
+    expect(book.restore).toHaveBeenCalledWith(got);
+  });
+
+  it("今月に収入の合計と「収入−支出」を出し、押すとその月の収入が開く。残り・予算・カレンダーには入れない", async () => {
+    render(makeBook({ monthIncomes: [income({ amount: 50000, date: "2026-11-20" }), income({ amount: 30000, date: "2026-11-21" })] }));
+    await click(document.querySelectorAll(".tabs button")[1]);
+    expect($(".income-total .bar-value").textContent).toBe("¥80,000");
+    // 収入 8万 − 支出 3万
+    expect($(".income-total .cat-budget").textContent).toBe("収入−支出 ¥50,000");
+    // 残りは予算 10万 − 支出 3万 のまま
+    expect($(".summary-big").textContent).toBe("¥70,000");
+    expect(document.querySelectorAll(".income-sum .fold.open").length).toBe(0);
+    await click($(".income-total"));
+    expect(document.querySelectorAll(".income-sum .fold.open .entry").length).toBe(2);
+    // カレンダーの日の合計は支出だけ
+    expect(document.querySelector(".cal-day.has")!.getAttribute("aria-label")).toContain("¥30,000");
+    expect([...document.querySelectorAll(".cal-day.has")].length).toBe(1);
+  });
+
+  it("収入の無い月は収入の行を出さない。支出を読み終える前は差を出さない", async () => {
+    render();
+    await click(document.querySelectorAll(".tabs button")[1]);
+    expect(document.querySelector(".income-sum")).toBeNull();
+
+    render(makeBook({ monthReady: false, monthEntries: [], monthIncomes: [income({ amount: 50000 })] }));
+    expect($(".income-total .cat-budget").textContent).toBe("収入−支出 …");
   });
 });

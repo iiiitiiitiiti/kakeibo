@@ -20,6 +20,8 @@ import {
 import { getDb } from "./firebase";
 import {
   categoryBudgetId,
+  incomeCreate,
+  incomeUpdate,
   isDate,
   isMonth,
   mergeCategories,
@@ -31,6 +33,7 @@ import {
   type CategoryBudget,
   type Category,
   type Entry,
+  type NewIncome,
   type Pay,
 } from "./model";
 
@@ -66,6 +69,22 @@ function toCategory(id: string, d: DocumentData): Category {
 const docToEntry = (d: QueryDocumentSnapshot): Entry =>
   toEntry(d.id, d.data({ serverTimestamps: "estimate" }), d.metadata.hasPendingWrites);
 
+/** 収入は支出と同じ形にして印を付ける。カテゴリは持たない（toEntry に通すと「その他」の支出に見える） */
+function docToIncome(d: QueryDocumentSnapshot): Entry {
+  const v = d.data({ serverTimestamps: "estimate" });
+  return {
+    id: d.id,
+    amount: typeof v.amount === "number" ? v.amount : 0,
+    categoryId: "",
+    date: isDate(v.date) ? v.date : "1970-01-01",
+    memo: typeof v.memo === "string" ? v.memo : "",
+    addedBy: typeof v.addedBy === "string" ? v.addedBy : "",
+    createdAt: toMillis(v.createdAt),
+    pending: d.metadata.hasPendingWrites,
+    income: true,
+  };
+}
+
 const NO_ENTRIES: Entry[] = [];
 
 export interface NewEntry {
@@ -81,8 +100,12 @@ export interface NewEntry {
 
 /** 2人で共有する家計簿を購読し、書き込み操作を返す。month は「今月」画面で見ている月 */
 export function useBook(bookKey: string, month: string, me: string, onWriteError: () => void) {
-  const [recent, setRecent] = useState<Entry[]>([]);
+  const [recentSpent, setRecent] = useState<Entry[]>([]);
+  const [recentIncomes, setRecentIncomes] = useState<Entry[]>([]);
   const [monthEntries, setMonthEntries] = useState<Entry[]>([]);
+  // 収入は「その月を読み終えたか」を持たない。収入の無い月が普通なので、手元の写しが空でも未読と決められない。
+  // 月を付け替えた直後に前の月の収入を見せないよう、どの月の分かだけ覚える
+  const [monthIncomes, setMonthIncomes] = useState<{ month: string; list: Entry[] }>({ month: "", list: [] });
   const [storedCats, setStoredCats] = useState<Category[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [categoryBudgets, setCategoryBudgets] = useState<CategoryBudget[]>([]);
@@ -100,6 +123,7 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
       categories: collection(db, "books", bookKey, "categories"),
       budgets: collection(db, "books", bookKey, "budgets"),
       catBudgets: collection(db, "books", bookKey, "catBudgets"),
+      incomes: collection(db, "books", bookKey, "incomes"),
     };
   }, [bookKey]);
 
@@ -162,8 +186,16 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
       (snap) => setUnsettled(snap.docs.map(docToEntry)),
       (e) => console.error("未精算の記録を読めませんでした", e),
     );
+    // 収入は読めなくても家計簿そのものは使える（rules を出す前の版や電波の具合で読めないときは、収入なしとして続ける）
+    const unIncomes = onSnapshot(
+      query(refs.incomes, orderBy("createdAt", "desc"), limit(RECENT_COUNT)),
+      { includeMetadataChanges: true },
+      (snap) => setRecentIncomes(snap.docs.map(docToIncome)),
+      (e) => console.error("収入を読めませんでした", e),
+    );
     return () => {
       window.clearTimeout(timer);
+      unIncomes();
       unRecent();
       unCats();
       unBudgets();
@@ -188,6 +220,22 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
       (e) => console.error("その月の記録を読めませんでした", e),
     );
   }, [refs, month]);
+
+  useEffect(() => {
+    const [from, to] = monthRange(month);
+    return onSnapshot(
+      query(refs.incomes, where("date", ">=", from), where("date", "<=", to)),
+      { includeMetadataChanges: true },
+      (snap) => setMonthIncomes({ month, list: snap.docs.map(docToIncome) }),
+      (e) => console.error("その月の収入を読めませんでした", e),
+    );
+  }, [refs, month]);
+
+  // 最近の記録は、支出と収入を書いた時刻の新しい順に混ぜて並べる
+  const recent = useMemo(
+    () => [...recentSpent, ...recentIncomes].sort((a, b) => b.createdAt - a.createdAt).slice(0, RECENT_COUNT),
+    [recentSpent, recentIncomes],
+  );
 
   const categories = useMemo(() => mergeCategories(storedCats), [storedCats]);
 
@@ -216,6 +264,15 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
         );
         return ref.id;
       },
+      addIncome(e: NewIncome): string {
+        const ref = doc(refs.incomes);
+        guard(setDoc(ref, incomeCreate(e, me, serverTimestamp())));
+        return ref.id;
+      },
+      /** 収入を直す。カテゴリや財布は書かない（収入の決まりにない項目は保存先が断る） */
+      updateIncome(id: string, e: NewIncome) {
+        guard(updateDoc(doc(refs.incomes, id), incomeUpdate(e, serverTimestamp())));
+      },
       /** paidBy は、自分の財布で払ったことにするときの払った人（前からそうなら元の人のまま渡す） */
       update(id: string, e: NewEntry, paidBy: string) {
         guard(
@@ -240,11 +297,16 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
         for (const id of ids) batch.update(doc(refs.entries, id), { settled, updatedAt: serverTimestamp() });
         guard(batch.commit());
       },
-      remove(id: string) {
-        guard(deleteDoc(doc(refs.entries, id)));
+      /** income が true なら収入を消す */
+      remove(id: string, income = false) {
+        guard(deleteDoc(doc(income ? refs.incomes : refs.entries, id)));
       },
       /** 消した記録を元に戻す（同じ ID・同じ中身で書き直す） */
       restore(e: Entry) {
+        if (e.income) {
+          guard(setDoc(doc(refs.incomes, e.id), incomeCreate(e, e.addedBy, Timestamp.fromMillis(e.createdAt))));
+          return;
+        }
         guard(
           setDoc(doc(refs.entries, e.id), {
             amount: e.amount,
@@ -292,6 +354,8 @@ export function useBook(bookKey: string, month: string, me: string, onWriteError
     monthReady,
     recent,
     monthEntries: monthReady ? monthEntries : NO_ENTRIES,
+    /** 見ている月の収入（合計・予算には入れない）。月を付け替えた直後は空 */
+    monthIncomes: monthIncomes.month === month ? monthIncomes.list : NO_ENTRIES,
     categories,
     budgets,
     categoryBudgets,

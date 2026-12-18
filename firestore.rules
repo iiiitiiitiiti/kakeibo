@@ -29,6 +29,19 @@ service cloud.firestore {
         && (!("settled" in d) || d.settled is bool);
     }
 
+    // 共通の財布に入ったお金（docs/decisions/010）。支出とは別に持つ。上限は entries と同じ。
+    // 書く中身は src/model.ts の incomeCreate・incomeUpdate（tests/rules.test.ts が照合する）
+    function validIncome(d) {
+      return d.keys().hasAll(["amount", "date", "createdAt"])
+        && d.keys().hasOnly(["amount", "date", "memo", "addedBy", "createdAt", "updatedAt"])
+        && d.amount is int && d.amount >= 1 && d.amount <= 9999999
+        && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && (!("memo" in d) || shortString(d.memo, 0, 40))
+        && (!("addedBy" in d) || shortString(d.addedBy, 0, 20))
+        && d.createdAt is timestamp
+        && (!("updatedAt" in d) || d.updatedAt is timestamp);
+    }
+
     // 上限は src/model.ts の CAT_NAME_MAX と揃える
     function validCategory(d) {
       return d.keys().hasAll(["name", "order", "hidden"])
@@ -47,6 +60,11 @@ service cloud.firestore {
     match /books/{key}/entries/{entryId} {
       allow read, delete: if isOurBook(key);
       allow create, update: if isOurBook(key) && validEntry(request.resource.data);
+    }
+
+    match /books/{key}/incomes/{incomeId} {
+      allow read, delete: if isOurBook(key);
+      allow create, update: if isOurBook(key) && validIncome(request.resource.data);
     }
 
     // カテゴリは消さずに隠す（過去の記録の名前を保つため）
